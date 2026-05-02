@@ -12,8 +12,8 @@ from wordcloud import WordCloud
 
 from config import settings
 from fetch_comments import fetch_comments, fetch_metadata
-from sentiment import analyze_sentiment
-from summarizer import summarize_comments
+from sentiment import analyze_sentiment, clear_sentiment_cache
+from summarizer import clear_summarizer_cache, summarize_comments
 from utils.text_cleaner import clean_comments
 
 
@@ -207,6 +207,7 @@ def render_summary_section(
     summary: str | None,
     summary_error: Exception | None,
     cleaned_comments: list[str],
+    use_transformers: bool,
 ) -> None:
     render_section_header(
         "Summary",
@@ -217,15 +218,24 @@ def render_summary_section(
     if summary_error:
         st.error(f"Summary failed: {summary_error}")
     else:
+        if use_transformers:
+            summary_note = (
+                "Note: the current summarization model is a baseline CPU-friendly "
+                "model. It may miss nuance, and future versions will use "
+                "fine-tuning or improved models for better YouTube-specific "
+                "summaries. Supports english comments only."
+            )
+        else:
+            summary_note = (
+                "Note: cloud-safe mode uses lightweight keyword extraction to "
+                "avoid hosted memory limits. Transformer mode can be enabled "
+                "locally with enough RAM. Supports english comments only."
+            )
         st.markdown(
             f'<div class="summary-box">{escape(summary or "")}</div>',
             unsafe_allow_html=True,
         )
-        st.caption(
-            "Note: the current summarization model is a baseline CPU-friendly model. "
-            "It may miss nuance, and future versions will use fine-tuning or improved "
-            "models for better YouTube-specific summaries. Supports english comments only."
-        )
+        st.caption(summary_note)
 
     with st.expander("View extracted cleaned comments", expanded=False):
         st.dataframe(
@@ -248,7 +258,11 @@ def render_comment_examples(title: str, comments: list[str]) -> None:
         )
 
 
-def render_sentiment_section(sentiment: dict[str, Any] | None, error: Exception | None) -> None:
+def render_sentiment_section(
+    sentiment: dict[str, Any] | None,
+    error: Exception | None,
+    use_transformers: bool,
+) -> None:
     render_section_header(
         "Sentiment",
         "How the audience feels",
@@ -299,6 +313,11 @@ def render_sentiment_section(sentiment: dict[str, Any] | None, error: Exception 
 
     with explanation_col:
         top_label = max(percentages, key=percentages.get)
+        sentiment_mode_note = (
+            "This run used the transformer sentiment model."
+            if use_transformers
+            else "This run used the memory-light lexicon scorer."
+        )
         st.markdown(
             f"""
             <div class="insight-box">
@@ -307,7 +326,7 @@ def render_sentiment_section(sentiment: dict[str, Any] | None, error: Exception 
                 The largest share is <b>{top_label}</b> at
                 <b>{percentages[top_label]}%</b>. The donut emphasizes percentage
                 split, while the bar chart shows the raw number of comments behind
-                each label.
+                each label. {sentiment_mode_note}
                 </div>
             </div>
             """,
@@ -397,6 +416,7 @@ def render_results_tabs(
     summary_error: Exception | None,
     sentiment: dict[str, Any] | None,
     sentiment_error: Exception | None,
+    use_transformers: bool,
 ) -> None:
     overview_tab, summary_tab, sentiment_tab, wordcloud_tab, roadmap_tab = st.tabs(
         [
@@ -412,10 +432,10 @@ def render_results_tabs(
         render_video_overview(metadata, len(raw_comments), len(cleaned_comments))
 
     with summary_tab:
-        render_summary_section(summary, summary_error, cleaned_comments)
+        render_summary_section(summary, summary_error, cleaned_comments, use_transformers)
 
     with sentiment_tab:
-        render_sentiment_section(sentiment, sentiment_error)
+        render_sentiment_section(sentiment, sentiment_error, use_transformers)
 
     with wordcloud_tab:
         render_wordcloud_section(cleaned_comments)
@@ -444,8 +464,17 @@ def main() -> None:
 
     with st.sidebar:
         st.header("Settings")
-        max_comments = st.slider("Comments to fetch", 50, 1000, settings.max_comments, 50)
+        default_max_comments = min(max(settings.max_comments, 50), 300)
+        max_comments = st.slider("Comments to fetch", 50, 300, default_max_comments, 25)
         min_chars = st.slider("Minimum comment length", 3, 50, settings.min_comment_chars)
+        use_transformers = st.checkbox(
+            "Use local transformer models",
+            value=settings.use_transformers,
+            help=(
+                "Uses more memory for DistilBART and RoBERTa. Leave off on "
+                "Streamlit Cloud unless the app has enough resources."
+            ),
+        )
         st.divider()
         st.header("Navigation")
         st.markdown(
@@ -461,7 +490,7 @@ def main() -> None:
     render_section_header(
         "Analyze",
         "Start with a YouTube video",
-        "Paste a public video URL or ID. The app fetches comments with yt-dlp, then runs local model inference.",
+        "Paste a public video URL or ID. The hosted default uses memory-light analysis; local transformer models are optional.",
     )
     video_input = st.text_input("YouTube URL or video ID")
     analyze = st.button("Analyze", type="primary", disabled=not video_input.strip())
@@ -487,7 +516,9 @@ def main() -> None:
         summary_error = None
         with st.spinner("Summarizing comment themes..."):
             try:
-                summary = summarize_comments(cleaned_comments)
+                if use_transformers:
+                    clear_sentiment_cache()
+                summary = summarize_comments(cleaned_comments, use_transformers=use_transformers)
             except Exception as exc:
                 summary_error = exc
 
@@ -495,7 +526,11 @@ def main() -> None:
         sentiment_error = None
         with st.spinner("Analyzing sentiment..."):
             try:
-                sentiment = analyze_sentiment(cleaned_comments)
+                if use_transformers:
+                    clear_summarizer_cache()
+                sentiment = analyze_sentiment(
+                    cleaned_comments, use_transformers=use_transformers
+                )
             except Exception as exc:
                 sentiment_error = exc
 
@@ -507,6 +542,7 @@ def main() -> None:
             summary_error,
             sentiment,
             sentiment_error,
+            use_transformers,
         )
         render_footer()
 

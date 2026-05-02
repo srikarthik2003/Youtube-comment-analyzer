@@ -1,16 +1,8 @@
 streamlit
 pandas
-transformers
-torch
-datasets
 google-api-python-client
 yt-dlp
 python-dotenv
-matplotlib
 plotly
 wordcloud
 Pillow
-sentencepiece
-accelerate
-evaluate
-rouge_score
